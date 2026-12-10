@@ -384,14 +384,23 @@ stock.insufficient=在庫が不足しています
 
 ## 11. テスト方針
 
-> **現時点でテストコードは未整備である。** 本節に書かれているのは実装済みの内容ではなく、
-> 今後整備していく際の方針である。テストコードの作成は**残課題**として扱う
-> （「18. 既知の制約」参照）。
+> **実装済みなのは Unit Test のみ。** Mock Test / インテグレーションテスト / Repository Test は
+> 今後整備していく際の方針であり、**残課題**として扱う（「18. 既知の制約」参照）。
 
-### Unit Test
+### Unit Test（実装済み）
 
 - `application-core` の Entity・Domain Service・Application Service を JUnit 5 + Mockito でテスト
 - 外部依存（DB、外部 API）は Mock で置き換え、ビジネスロジックのみを検証
+- Spring コンテキストは起動しない（`@ExtendWith(MockitoExtension.class)` のみ）。DB や Testcontainers も使わない
+- テストコードは `application-core/src/test/java/` 配下
+
+| テストクラス | カバー範囲 |
+|---|---|
+| `StockDomainServiceTest` | 在庫が足りる（在庫ちょうどを含む）場合は楽観ロック付きで在庫を減らす／足りない場合は 400 で在庫を更新しない／更新 0 行（ロック競合）は 409 |
+| `OrderApplicationServiceTest` | 正常な注文作成（合計金額のサーバー側計算・単価の固定・`PENDING` で保存）、小数を含む価格の合計、在庫不足時は保存しない、存在しない商品は 404、注文履歴の取得 |
+| `ProductApplicationServiceTest` | 商品一覧（ページ番号 → offset の計算、カテゴリ指定あり／なし、空・空白カテゴリは全件扱い）、商品詳細（存在しない場合は 404） |
+| `OrderTest` | `Order` / `OrderItem` が保持する値（確定時単価の保持・値の等価性）、`OrderStatus` の小文字表現（フロントエンドの型定義との対応）。合計金額の計算は `Order` ではなく `OrderApplicationService` が持つため、そちらのテストで確認する |
+| `AuthApplicationServiceTest` | ログイン成功、パスワード不一致・存在しないユーザーはどちらも同じメッセージの 401、ID によるユーザー取得。JWT の発行・検証（presentation 層）は対象外 |
 
 ### Mock Test
 
@@ -412,7 +421,11 @@ stock.insufficient=在庫が不足しています
 
 ### テストの実行方法
 
-ローカルに Java を導入せず、JDK イメージ上で Gradle を実行する。
+```bash
+sh ./gradlew test
+```
+
+JDK 21 があればこれで実行できる。ローカルに Java を導入しない場合は、JDK イメージ上で Gradle を実行する。
 
 ```bash
 docker run --rm -v "$PWD":/workspace -w /workspace \
@@ -429,7 +442,7 @@ docker run --rm -v "${PWD}:/workspace" -w /workspace `
 > `gradlew` は実行権限なし（644）でコミットされているため、`./gradlew` ではなく `sh ./gradlew` で起動する。
 > （イメージのビルド時は Dockerfile 内で `chmod +x` している）
 
-> 実行結果は `presentation/build/reports/tests/test/index.html` 等に出力される。
+> 実行結果はモジュールごとに `application-core/build/reports/tests/test/index.html` 等に出力される。
 > ホスト側に `build/` ディレクトリが生成される点に注意（`.gitignore` 済み）。
 
 ---
@@ -765,6 +778,7 @@ gcloud run deploy sample-ec-back \
 
 | ステップ | 内容 |
 |---------|------|
+| Set up JDK 21 / Run unit tests | Temurin 21 をセットアップし `./gradlew test` を実行。失敗するとここでジョブが止まり、ビルド・デプロイは行われない |
 | Authenticate to Google Cloud | Workload Identity 連携で短期認証情報を取得（鍵ファイルは使わない） |
 | Configure Docker credential helper | `gcloud auth configure-docker asia-northeast1-docker.pkg.dev` |
 | Build / Push image | 直下の `Dockerfile` でビルドし、`<コミットハッシュ>` と `latest` の 2 タグを push |
@@ -1042,7 +1056,7 @@ JWT_SECRET="$(openssl rand -base64 32)" docker compose up --build
 |------|------|------|
 | 本番 DB の自動バックアップが無効 | Cloud SQL の `backupConfiguration.enabled` が `false`。ポイントインタイム復旧（バイナリログ）も無効 | 本番 DB の復旧手段が存在しない。平時 `terraform destroy` する運用（案 A）かつ `deletion_protection = false` のため、インスタンスごと失われるとデータは戻らない。インフラ側の管轄 |
 | ローカルと本番で MySQL のバージョンが一時的に食い違う | ローカルは 8.4。インフラ側の Terraform も `MYSQL_8_4` へ変更済みだが apply 前のため、稼働中インスタンスは 8.0 のまま | スキーマ・SQL とも 8.0 / 8.4 の双方で動作確認済みのため実害はない。インフラ側の次の apply（destroy → apply）で解消する |
-| テストコードが未整備 | 自動テストを 1 件も実装していない | 回帰検知ができず、変更の影響は手動確認に頼っている。**残課題として、「11. テスト方針」に記載した方針に沿って順次整備する**（Unit / Mock / Testcontainers によるインテグレーション / Repository の 4 層） |
+| テストコードが一部のみ | `application-core` の Unit Test のみ実装済み。Controller・MyBatis Mapper・DB を含む結合部分のテストは無い | SQL（楽観ロック UPDATE 等）・Validation・HTTP レスポンス形式の回帰は検知できない。**残課題として、「11. テスト方針」に記載した方針に沿って順次整備する**（Mock / Testcontainers によるインテグレーション / Repository） |
 | ログアウトがサーバー側で機能しない | `POST /api/auth/logout` は `success: true` を返すのみ | ログアウト後もトークンの控えがあれば有効期限内は使用できる。実際のログアウトはフロントエンドがトークンを破棄することで成立している |
 | トークンを即時失効できない | ステートレスな JWT を採用しているため | 最大 24 時間（`JWT_EXPIRATION_HOURS`）有効なまま。即時失効が必要な場合は有効期間の短縮 + リフレッシュトークンの併用が必要 |
 | ヘルスチェック用エンドポイントがない | Spring Boot Actuator 未導入 | Cloud Run は既定の TCP チェックで起動を判定するため現状は支障なし。詳細な死活監視が必要なら Actuator の導入を検討 |

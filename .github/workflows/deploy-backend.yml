@@ -41,6 +41,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        
+      # 単体テストはイメージのビルド・デプロイより前に実行し、失敗したらここで止める。
+      # （Dockerfile 内のビルドは -x test でテストを飛ばしているため、CI 側で実行する）
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      
+      # gradlew は実行権限なし（644）でコミットされているため sh 経由で起動する
+      - name: Run unit tests
+        run: sh ./gradlew --no-daemon test
 
       # Workload Identity 連携で短期の認証情報を取得する（鍵ファイルは使わない）
       - name: Authenticate to Google Cloud
@@ -58,8 +73,8 @@ jobs:
       - name: Configure Docker credential helper
         run: gcloud auth configure-docker ${{ env.REGISTRY }} --quiet
 
-      # Gradle ビルド（bootJar）は Dockerfile の builder ステージ内で行うため、
-      # ワークフロー側では Java / Gradle のセットアップは不要。
+      # Gradle ビルド（bootJar）は Dockerfile の builder ステージ内で行う。
+      # 上の JDK / Gradle のセットアップはテスト実行専用。
       # Cloud Build は権限を持たないので、必ずランナー上の docker build を使う。
       - name: Build image
         run: |
