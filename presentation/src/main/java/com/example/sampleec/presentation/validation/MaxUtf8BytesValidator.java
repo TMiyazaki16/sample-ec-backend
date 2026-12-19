@@ -22,6 +22,11 @@ public class MaxUtf8BytesValidator implements ConstraintValidator<MaxUtf8Bytes, 
         if (value == null) {
             return true;
         }
+        // UTF-16 の 1 文字は UTF-8 で 1 バイト以上になるため、文字数が上限を超えれば必ず超える。
+        // 巨大な入力でバイト配列を作らずに済ませる。
+        if (value.length() > maxBytes) {
+            return false;
+        }
         return value.toString().getBytes(StandardCharsets.UTF_8).length <= maxBytes;
     }
 }
