@@ -22,10 +22,11 @@ dependencies {
     runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
     runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.12.6'
 
-    // OpenAPI / Swagger UI
-    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.4.0'
+    // OpenAPI / Swagger UI（2.x 系は Spring Boot 3 系向け。3.x 系は Boot 4 向けなので上げない）
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.10.2'
 
     // DB マイグレーション (起動時に db/migration 配下の未適用 SQL を自動実行)
+    // flyway-core / flyway-mysql とも Spring Boot の BOM が版を管理する。個別に上書きしない。
     implementation 'org.flywaydb:flyway-core'
     runtimeOnly 'org.flywaydb:flyway-mysql'
 
