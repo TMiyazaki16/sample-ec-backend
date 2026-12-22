@@ -1,6 +1,6 @@
 plugins {
-    id 'org.springframework.boot' version '3.2.5' apply false
-    id 'io.spring.dependency-management' version '1.1.5' apply false
+    id 'org.springframework.boot' version '3.5.16' apply false
+    id 'io.spring.dependency-management' version '1.1.7' apply false
     id 'java'
 }
 
@@ -20,9 +20,15 @@ subprojects {
         mavenCentral()
     }
 
+    // Spring Boot 3.5 系は 3.5.16 が最後の OSS リリースで、BOM の Tomcat は 10.1.55。
+    // Tomcat の修正版を取り込むため、同じ 10.1 系の最新パッチへ上書きする。
+    // BOM の版はプロジェクトのプロパティで上書きされる（presentation で Boot プラグインが
+    // 読み込む BOM にも効く）。Boot を上げたときは BOM の tomcat.version と比べ、新しいほうを残す。
+    ext['tomcat.version'] = '10.1.63'
+
     dependencyManagement {
         imports {
-            mavenBom "org.springframework.boot:spring-boot-dependencies:3.2.5"
+            mavenBom "org.springframework.boot:spring-boot-dependencies:3.5.16"
         }
     }
 
@@ -32,6 +38,8 @@ subprojects {
         testCompileOnly 'org.projectlombok:lombok'
         testAnnotationProcessor 'org.projectlombok:lombok'
         testImplementation 'org.springframework.boot:spring-boot-starter-test'
+        // JUnit 5.12 以降は Gradle 同梱の launcher と版がずれると起動に失敗するため、BOM の版を明示的に載せる
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     }
 
     test {

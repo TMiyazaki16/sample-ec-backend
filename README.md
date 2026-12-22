@@ -38,7 +38,7 @@ work/
              ▼
 ┌─────────────────────────────┐
 │  バックエンド                │
-│  Spring Boot 3.2.5          │
+│  Spring Boot 3.5.16         │
 │  http://localhost:8080      │
 │                             │
 │  ┌─────────────────────┐   │
@@ -114,16 +114,17 @@ Gradle マルチプロジェクトで各レイヤーをモジュールとして�
 | 種別 | ライブラリ | バージョン |
 |------|-----------|-----------|
 | 言語 | Java | 21 |
-| フレームワーク | Spring Boot | 3.2.5 |
-| Web | Spring MVC | 6.1.6 |
-| セキュリティ | Spring Security | 6.2.4 |
+| フレームワーク | Spring Boot | 3.5.16 |
+| Web | Spring MVC | 6.2.x (Boot 管理) |
+| セキュリティ | Spring Security | 6.5.x (Boot 管理) |
 | 認証トークン | jjwt | 0.12.6 |
 | バリデーション | Spring Validation (Hibernate Validator) | 8.0.x |
+| 組み込み Web サーバー | Apache Tomcat | 10.1.63（BOM の 10.1.55 を上書き。「18. 既知の制約」参照） |
 | ORM | MyBatis Spring Boot Starter | 3.0.3 |
 | DB | MySQL (Cloud SQL / ローカルは Docker) | 8.4 (LTS) |
-| DB マイグレーション | Flyway | (Boot 管理) |
+| DB マイグレーション | Flyway | (Boot 管理。3.5.16 では 11.7.2) |
 | 本番 DB 接続 | Cloud SQL Java Connector | 1.31.1 |
-| API ドキュメント | springdoc-openapi | 2.4.0 |
+| API ドキュメント | springdoc-openapi | 2.10.2（2.x が Boot 3 系向け） |
 | ログ | Apache Log4j2 | (Boot 管理) |
 | ユーティリティ | Lombok | (Boot 管理) |
 | ビルド | Gradle Wrapper | 8.14.3 |
@@ -384,7 +385,7 @@ stock.insufficient=在庫が不足しています
 
 ## 11. テスト方針
 
-> **実装済みなのは Unit Test のみ。** Mock Test / インテグレーションテスト / Repository Test は
+> **実装済みなのは Unit Test と、ログイン API の入力チェックのテストのみ。** Mock Test / インテグレーションテスト / Repository Test は
 > 今後整備していく際の方針であり、**残課題**として扱う（「18. 既知の制約」参照）。
 
 ### Unit Test（実装済み）
@@ -402,9 +403,16 @@ stock.insufficient=在庫が不足しています
 | `OrderTest` | `Order` / `OrderItem` が保持する値（確定時単価の保持・値の等価性）、`OrderStatus` の小文字表現（フロントエンドの型定義との対応）。合計金額の計算は `Order` ではなく `OrderApplicationService` が持つため、そちらのテストで確認する |
 | `AuthApplicationServiceTest` | ログイン成功、パスワード不一致・存在しないユーザーはどちらも同じメッセージの 401、ID によるユーザー取得。JWT の発行・検証（presentation 層）は対象外 |
 
+`presentation` には次のテストがある（Spring コンテキストは起動しない）。
+
+| テストクラス | カバー範囲 |
+|---|---|
+| `AuthControllerLoginValidationTest` | `MockMvcBuilders.standaloneSetup` でログイン API を呼び、パスワードが UTF-8 で 72 バイトを超えると 400 で認証処理に進まないこと（文字数ではなくバイト数で数える）、ちょうど 72 バイトは通ること、空のパスワードは 400 |
+| `DependencyVersionTest` | 実行時の Spring Security と組み込み Tomcat が、脆弱性の修正を含む最低限の版以上であること。Boot を上げて Tomcat の上書きを外すときに、古い版へ戻っていないかを検知する |
+
 ### Mock Test
 
-- `@WebMvcTest` で Controller 層のみをロードし、Application Service を `@MockBean` で差し替え
+- `@WebMvcTest` で Controller 層のみをロードし、Application Service を `@MockitoBean` で差し替え（Boot 3.4 以降、`@MockBean` は非推奨）
 - リクエストの Validation・レスポンス形式・HTTP ステータスを検証
 
 ### インテグレーションテスト
@@ -1056,10 +1064,13 @@ JWT_SECRET="$(openssl rand -base64 32)" docker compose up --build
 |------|------|------|
 | 本番 DB の自動バックアップが無効 | Cloud SQL の `backupConfiguration.enabled` が `false`。ポイントインタイム復旧（バイナリログ）も無効 | 本番 DB の復旧手段が存在しない。平時 `terraform destroy` する運用（案 A）かつ `deletion_protection = false` のため、インスタンスごと失われるとデータは戻らない。インフラ側の管轄 |
 | ローカルと本番で MySQL のバージョンが一時的に食い違う | ローカルは 8.4。インフラ側の Terraform も `MYSQL_8_4` へ変更済みだが apply 前のため、稼働中インスタンスは 8.0 のまま | スキーマ・SQL とも 8.0 / 8.4 の双方で動作確認済みのため実害はない。インフラ側の次の apply（destroy → apply）で解消する |
-| テストコードが一部のみ | `application-core` の Unit Test のみ実装済み。Controller・MyBatis Mapper・DB を含む結合部分のテストは無い | SQL（楽観ロック UPDATE 等）・Validation・HTTP レスポンス形式の回帰は検知できない。**残課題として、「11. テスト方針」に記載した方針に沿って順次整備する**（Mock / Testcontainers によるインテグレーション / Repository） |
+| テストコードが一部のみ | `application-core` の Unit Test と、ログイン API の入力チェックのテストのみ実装済み。それ以外の Controller・MyBatis Mapper・DB を含む結合部分のテストは無い | SQL（楽観ロック UPDATE 等）・Validation・HTTP レスポンス形式の回帰は検知できない。**残課題として、「11. テスト方針」に記載した方針に沿って順次整備する**（Mock / Testcontainers によるインテグレーション / Repository） |
 | ログアウトがサーバー側で機能しない | `POST /api/auth/logout` は `success: true` を返すのみ | ログアウト後もトークンの控えがあれば有効期限内は使用できる。実際のログアウトはフロントエンドがトークンを破棄することで成立している |
 | トークンを即時失効できない | ステートレスな JWT を採用しているため | 最大 24 時間（`JWT_EXPIRATION_HOURS`）有効なまま。即時失効が必要な場合は有効期間の短縮 + リフレッシュトークンの併用が必要 |
 | ヘルスチェック用エンドポイントがない | Spring Boot Actuator 未導入 | Cloud Run は既定の TCP チェックで起動を判定するため現状は支障なし。詳細な死活監視が必要なら Actuator の導入を検討 |
+| Spring Boot 3.5 系の OSS 版の提供が終わっている | 3.5.16（2026-06）が 3.5 系最後の OSS リリース。以降の修正は Spring Boot 4 系か商用サポートにしか出ない | BOM が持ち込むライブラリの修正版を受け取れない。組み込み Tomcat は `build.gradle` の `ext['tomcat.version']` で 10.1 系の最新パッチへ上書きしている。Boot を上げるときはこの上書きを見直す。根本的な解消は Spring Boot 4 系への移行（Spring Security 7・Jackson 3・springdoc 3 など破壊的変更を含む） |
+| 起動時に Flyway の WARN が 1 行出る | Boot 3.5.16 の BOM の Flyway は 11.7.2 で、MySQL 8.4 を未検証の版として扱う（「newer than this version of Flyway」） | エラーではなく動作に影響しない。警告は flyway-mysql 11.15.0 以降で消えるが、Boot の BOM が管理する版を個別に上書きすると組み合わせの検証が必要になるため、BOM の版のままにしている |
+| パスワードは 72 バイトまで | パスワードのハッシュに BCrypt を使っており、BCrypt は先頭 72 バイトしか使わない | `POST /api/auth/login` は UTF-8 で 72 バイトを超えるパスワードを 400 で返す（日本語などのマルチバイト文字は 1 文字 3 バイト前後になる）。ユーザー登録 API を作るときも同じ上限を付ける |
 | DB マイグレーションのロールバック手段がない | Flyway Community 版には `undo` がない | スキーマを戻すには打ち消す `V(n+1)__` を自分で書く必要がある |
 
 ---

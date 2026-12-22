@@ -2,7 +2,7 @@
 
 ## プロジェクト概要
 
-BtoB EC サイトのバックエンド API（Spring Boot 3.2.5 / Java 21 / Cloud Run）。インフラコードは置かない。
+BtoB EC サイトのバックエンド API（Spring Boot 3.5.16 / Java 21 / Cloud Run）。インフラコードは置かない。
 
 - フロントエンド: [TMiyazaki16/SampleECSite](https://github.com/TMiyazaki16/SampleECSite)（Vue 3 / Cloud Storage）
 - インフラ（IaC）: `sample-ec-infra` リポジトリ（Terraform）。Cloud Run のサービス定義・環境変数・シークレット・公開設定はそちらの管轄で、本リポジトリが担うのはコンテナイメージの中身とそのデプロイに限る
@@ -60,7 +60,9 @@ docker compose down -v          # DB を完全に初期化する
 - **楽観ロック**: 在庫更新は `version` 一致と在庫充足を `WHERE` 句で判定し、更新 0 行なら 409 を返す。この条件を外さない。複数商品を更新するときは商品 ID 順にソートしてアクセス順序を揃える
 - **ログ**: Log4j2。`MdcFilter` が付与する Correlation ID (`%X{correlationId}`) を前提にしたパターンを壊さない。`System.out.println` を使わない
 - **DB は MySQL 8.4**: ローカルは docker-compose（TCP 接続）、本番は Cloud SQL（稼働中。`main` への push で自動デプロイされる）。スキーマ・初期データの適用は Flyway が起動時に行う。インフラ側の Terraform は `MYSQL_8_4` へ変更済みだが apply 前のため、稼働中インスタンスは 8.0 のまま（どちらでも動作確認済み）
-- **Flyway は 9.22.3（Boot 3.2.5 の BOM）のまま上げない**: MySQL 8.4 では「newer than this version of Flyway」の WARN が 1 行出るが、エラーではなく動作に影響しない。警告を消すには flyway-mysql 11.15.0 以降が必要だが、Boot が Flyway 10 系を取り込んだのは 3.3 からで、3.2 系で上書きすると `flywayInitializer` が起動に失敗する
+- **Flyway は Boot の BOM（3.5.16 では 11.7.2）の版に任せ、個別に上書きしない**: MySQL 8.4 では「newer than this version of Flyway」の WARN が 1 行出るが、エラーではなく動作に影響しない。警告を消すには flyway-mysql 11.15.0 以降が必要だが、BOM 外の版への上書きは Boot の自動設定との組み合わせを検証していない
+- **組み込み Tomcat は BOM の版を上書きしている**: Spring Boot 3.5 系は 3.5.16 が最後の OSS リリースのため、`build.gradle` の `ext['tomcat.version']` で 10.1 系の最新パッチを指定している。Boot を上げるときは BOM の `tomcat.version` と比べて新しいほうを残す。`DependencyVersionTest` が最低限の版を確かめる
+- **パスワードは UTF-8 で 72 バイトまで**: BCrypt が扱えるのは先頭 72 バイトまで。パスワードを受け取る Request DTO には `@MaxUtf8Bytes(72)` を付ける（`@Size` は文字数で数えるので使わない）
 - **本番の DB 接続は Cloud SQL Java Connector 経由**: Connector/J は Unix ドメインソケットをネイティブにサポートしないため、`/cloudsql` のソケットへ直接つなぐ実装にしない。`com.google.cloud.sql:mysql-socket-factory-connector-j-8` のバージョンは Boot の BOM 管理外なので、明示指定を外さない
 - **Flyway マイグレーション**: `presentation/src/main/resources/db/migration/` 配下。適用済みの `V1__` は編集せず `V2__` 以降を足す（チェックサム検証で起動に失敗する）。初期データ `R__seed_data.sql` は再適用されるため、INSERT は必ず `ON DUPLICATE KEY UPDATE` 付きで書く
 
