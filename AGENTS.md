@@ -1,18 +1,69 @@
+<!-- agent-ops: templates/AGENTS.md v0.2（2026-12-14） -->
+
 # リポジトリガイドライン
 
-## プロジェクト概要
+このファイルは、記憶ゼロで始まる作業者（AI エージェント）が **Issue とこのファイルだけで作業を始められる** ように書く。ここに無い前提を推測で補わない。足りなければ止まって報告する。
 
-BtoB EC サイトのバックエンド API（Spring Boot 3.5.16 / Java 21 / Cloud Run）。インフラコードは置かない。
+---
 
-- フロントエンド: [TMiyazaki16/SampleECSite](https://github.com/TMiyazaki16/SampleECSite)（Vue 3 / Cloud Storage）
-- インフラ（IaC）: `sample-ec-infra` リポジトリ（Terraform）。Cloud Run のサービス定義・環境変数・シークレット・公開設定はそちらの管轄で、本リポジトリが担うのはコンテナイメージの中身とそのデプロイに限る
+## Part A：このリポジトリ固有
+
+### 1. プロジェクト概要
+
+BtoB EC サイトのバックエンド API（Spring Boot 3.5.16 / Java 21）。コンテナイメージにして Cloud Run で動かす。インフラコードは置かない。
+
+- 関連リポジトリ: フロントエンド `TMiyazaki16/sample-ec-frontend`（Vue 3 / Cloud Storage）、インフラ（IaC）`TMiyazaki16/sample-ec-infra`（Terraform）。README には旧名（`SampleECSite` など）が残っている場合がある
+- 担当範囲: Cloud Run のサービス定義・環境変数・シークレット・公開設定はインフラリポジトリの管轄。本リポジトリが担うのはコンテナイメージの中身とそのデプロイに限る
 - 本番は外部ロードバランサのパスベース振り分け。`/api/*` が本 API、それ以外がフロントエンド
+- 設計方針・手順・制約の正: `README.md`。ここに書いていないことは README の該当節を読む
 
-設計方針・手順・制約は `README.md` を正とする。ここに書いていないことは README の該当節を読む。
+### 2. 開発コマンド
 
-## ディレクトリ構成
+作業者が報告前にローカルで通す 4 つ（lint・型チェック・テスト・ビルド）を、実際に動かして確かめたコマンドで書く。CI も同じコマンドを実行する（15 節）。
 
-Gradle マルチプロジェクト。依存は外側 → 内側の一方向のみ。
+ホストに Java / Gradle は入れない。Docker だけで完結させる。`gradlew` は実行権限なし（644）でコミットされているため `sh` 経由で起動する。
+
+```sh
+# セットアップ: なし（Gradle が依存を取得する）
+# lint: なし（未導入）
+# 型チェック: ビルドに含む（compileJava）
+# テスト: ビルドに含む。テストだけなら --no-daemon test
+# ビルド（コンパイル・テスト・jar 作成）
+docker run --rm -v "$PWD":/workspace -w /workspace \
+  eclipse-temurin:21-jdk-jammy sh ./gradlew --no-daemon build
+```
+
+MySQL ごと起動して動作を確かめるとき（`.env` に `JWT_SECRET` が要る。`.env` は本人が用意する。作業者は作らない。無ければ compose での確認は未実施として報告する）:
+
+```sh
+docker compose up -d --build
+docker compose logs -f api      # `Started EcApplication in X seconds` で起動完了
+docker compose down             # 停止・削除（DB のデータはボリュームに残る）
+docker compose down -v          # DB を完全に初期化する
+```
+
+- 前提ツールと版: Docker。ビルドは `eclipse-temurin:21-jdk-jammy` イメージ上の Gradle Wrapper（8.14.3）。JDK 21 がホストにある環境では `sh ./gradlew --no-daemon build` でも代えられる（CI の `deploy-backend.yml` も Temurin 21 の上で `sh ./gradlew --no-daemon test` を実行している）
+- テストの期待値: `BUILD SUCCESSFUL`、テストが全件 passed（結果はモジュールごとに `application-core/build/reports/tests/test/index.html` 等に出る）
+- 4 つのうちまだ無いもの: lint（未導入）。PR で走る CI も無い（下の CI 参照）
+- 作業環境で実行できないもの: Docker デーモンが無い環境では上のコマンドを実行できない。その場合は JDK 21 があれば `sh ./gradlew --no-daemon build` で代える。どちらもできなければ未実施として理由を報告する
+- ホットリロードは未対応。コードを変えたら `docker compose up -d --build api` で入れ直す
+- `build.gradle` を変えたときやビルド結果が不審なときは `docker compose build --no-cache api`
+- `JWT_SECRET` は必須。未設定だと compose の起動自体が失敗する。`.env` の作り方は `docker-compose.yml` 冒頭のコメント、鍵の要件は README「12. セットアップ方法」（どちらも本人の手順）
+- アプリ単体では起動しない。MySQL 8.4 が必要なので `docker run` ではなく `docker compose` を使う
+- CI: 未整備（PR で走るチェックは無い）。`.github/workflows/deploy-backend.yml` は main への push（と手動実行）で `sh ./gradlew --no-daemon test` を実行し、通ればイメージをビルドして Cloud Run へデプロイする。テストが落ちるとデプロイは止まる
+
+### 3. ディレクトリの地図と設計方針
+
+Gradle マルチプロジェクト。
+
+```
+presentation/      → Controller・Request/Response DTO・Filter・Config・application.yml 等のリソース・Flyway のマイグレーション
+infrastructure/    → MyBatis Mapper・XML・Repository 実装・DB 行マッピング用 TableEntity
+application-core/  → Entity・DomainService・ApplicationService・Repository インターフェース。authentication / catalog / order のコンテキスト単位で分ける
+system-common/     → BusinessException / SystemException・MessageSource・ユーティリティ
+```
+
+- 依存の向き・レイヤのルール: 外側 → 内側の一方向のみ。逆転させない。`application-core` に Spring Web や MyBatis の型を持ち込まない
 
 ```
 presentation      → application-core, infrastructure, system-common
@@ -21,84 +72,209 @@ application-core  → system-common
 system-common     → （なし）
 ```
 
-- `application-core/` — Entity・DomainService・ApplicationService・Repository インターフェース。`authentication` / `catalog` / `order` のコンテキスト単位で分ける
-- `infrastructure/` — MyBatis Mapper・XML・Repository 実装・DB 行マッピング用 `TableEntity`
-- `presentation/` — Controller・Request/Response DTO・Filter・Config・`application.yml` 等のリソース
-- `system-common/` — `BusinessException` / `SystemException`・MessageSource・ユーティリティ
+- コーディングルール:
+  - レイヤ責務: Entity を HTTP 層に露出しない。リクエスト・レスポンスともに専用 DTO を用意し、レスポンスは `ApiResponse<T>`、エラーは `ErrorResponse`（`{ "message": "..." }`）で統一する
+  - 例外: 業務ルール違反は `BusinessException`（生成時に `HttpStatus` を指定）、予期しない内部エラーは `SystemException`。Controller で try-catch して握りつぶさず、`GlobalExceptionHandler` に任せる
+  - メッセージ: エラーメッセージを Java コードに直書きしない。`presentation/src/main/resources/messages.properties` に定義して `MessageSource` 経由で取得する
+  - トランザクション: 境界は `ApplicationService` の `@Transactional`。Controller や Repository に置かない
+  - 楽観ロック: 在庫更新は `version` 一致と在庫充足を `WHERE` 句で判定し、更新 0 行なら 409 を返す。この条件を外さない。複数商品を更新するときは商品 ID 順にソートしてアクセス順序を揃える
+  - ログ: Log4j2。`MdcFilter` が付与する Correlation ID（`%X{correlationId}`）を前提にしたパターンを壊さない。`System.out.println` を使わない
+  - パスワードは UTF-8 で 72 バイトまで: BCrypt が扱えるのは先頭 72 バイトまで。パスワードを受け取る Request DTO には `@MaxUtf8Bytes(72)` を付ける（`@Size` は文字数で数えるので使わない）
+  - 本番の DB 接続は Cloud SQL Java Connector 経由: Connector/J は Unix ドメインソケットをネイティブにサポートしないため、`/cloudsql` のソケットへ直接つなぐ実装にしない。`com.google.cloud.sql:mysql-socket-factory-connector-j-8` のバージョンは Boot の BOM 管理外なので、明示指定を外さない
+  - Flyway マイグレーション: `presentation/src/main/resources/db/migration/` 配下。適用済みの `V1__` は編集せず `V2__` 以降を足す（チェックサム検証で起動に失敗する）。初期データ `R__seed_data.sql` は再適用されるため、INSERT は必ず `ON DUPLICATE KEY UPDATE` 付きで書く
+  - クラス名・パス・設定キーは実在を確認してから参照する
+- 依存の版のルール:
+  - Flyway は Boot の BOM（3.5.16 では 11.7.2）の版に任せ、個別に上書きしない。MySQL 8.4 では「newer than this version of Flyway」の WARN が 1 行出るが、エラーではなく動作に影響しない。警告を消すには flyway-mysql 11.15.0 以降が必要だが、BOM 外の版への上書きは Boot の自動設定との組み合わせを検証していない
+  - 組み込み Tomcat は BOM の版を上書きしている: Spring Boot 3.5 系は 3.5.16 が最後の OSS リリースのため、`build.gradle` の `ext['tomcat.version']` で 10.1 系の最新パッチを指定している。Boot を上げるときは BOM の `tomcat.version` と比べて新しいほうを残す。`DependencyVersionTest` が最低限の版を確かめる
+- DB は MySQL 8.4: ローカルは docker-compose（TCP 接続）、本番は Cloud SQL。スキーマ・初期データの適用は Flyway が起動時に行う。インフラ側の Terraform は `MYSQL_8_4` へ変更済みだが apply 前のため、稼働中インスタンスは 8.0 のまま（どちらでも動作確認済み）
+- テストの置き場所と書き方: JUnit 5（`spring-boot-starter-test`）。`presentation/src/test/java/` と `application-core/src/test/java/` に、対象クラスと同じパッケージで置く。既存のテストをお手本にする
+- 手で編集しないもの: なし（ビルドの生成物 `build/` は `.gitignore` 済み）
 
-この依存方向を逆転させない。`application-core` に Spring Web や MyBatis の型を持ち込まない。
+### 4. このリポジトリ固有の注意
 
-## 開発コマンド
+Part B の共通ルールに **足す** ものだけを書く。共通ルールを緩める内容は書かない。
 
-ホストに Java / Gradle は入れない。Docker だけで完結させる。
+- 本人の確認が要る変更（実装に入らず、前提・選択肢・影響を示して確認を待つ）:
+  - 本番環境へのデプロイ（新しいリビジョンの反映）
+  - モジュール間の依存関係を変える変更、新しいモジュールの追加
+  - 新しい依存ライブラリの追加、Spring Boot / Java のバージョン変更
+  - 認証・認可まわりの変更（`SecurityConfig` の `permitAll` 追加、JWT の検証ロジック、CORS 許可オリジンの拡大）
+  - DB スキーマ・初期データの変更（`db/migration/` 配下）。永続 DB に対する破壊的変更になりうるため影響が見えにくい
+  - 公開 API のパス・リクエスト/レスポンス形式の変更。フロントエンドの修正が連動して必要になる
+  - 依頼スコープを超える変更（無関係なレイヤのリファクタ、フロントエンド・インフラリポジトリの変更）
+  - 3 ファイル以上または複数モジュールにまたがる変更は、先に計画（変更対象 / README の更新要否 / 検証方針 / リスク）を示す
+- 確認なしで進めてよいもの（Issue の「触る範囲」の中で）: 既存パターンに沿ったコントローラ・サービス・Mapper の追加、Validation アノテーションの付与、メッセージ定義の追加、コメント・ドキュメントの追加。置いた仮定は報告に書く
+- 変更時の追加チェック:
+  - 変更したモジュールの依存方向が崩れていない
+  - API を追加・変更したら `@Valid` と Request DTO の制約、OpenAPI 上の表示を確かめる
+  - エンドポイント・環境変数・制約を変えたら `README.md` の「API 一覧」「12. セットアップ方法」「13. 起動方法」「18. 既知の制約」を更新する
+  - フロントエンドに影響する変更は、`sample-ec-frontend` 側で必要になる対応を報告に書く
+- 運用の前提: main への push（と手動実行）で `deploy-backend.yml` が走り、テストが通れば本番の Cloud Run へ自動デプロイされる（Cloud SQL 稼働中）。PR のマージ（Part B どおりデロシが行う。`.github/workflows/` を変える PR は本人）がそのまま本番反映になる
+- 秘密情報: `JWT_SECRET` の値の生成結果・トークン・パスワードを出力・ログ出力・ファイルへの書き出し・コミットしない（`.env` は本人がローカルの compose 用に置くもので、作業者は作成・閲覧・コミットしない）
+- 触ってはいけない場所: `gcloud` による Cloud Run サービスの設定変更（環境変数・シークレット・スケール・公開範囲）。インフラの管轄なので、必要なら `sample-ec-infra` 側の変更として提案する
 
-```sh
-# ビルドとテスト（gradlew は実行権限なしでコミットされているため sh 経由で起動する）
-docker run --rm -v "$PWD":/workspace -w /workspace \
-  eclipse-temurin:21-jdk-jammy sh ./gradlew --no-daemon build
+### 5. スキルが参照する値
 
-# MySQL ごと起動する（事前に .env へ JWT_SECRET を置く。.gitignore 済み）
-#   echo "JWT_SECRET=$(openssl rand -base64 32)" > .env
-docker compose up -d --build
+スキル（`.claude/skills/`）は汎用に書いてあり、リポジトリ固有の値はこの表から読む。
 
-docker compose logs -f api      # `Started EcApplication in X seconds` で起動完了
-docker compose down             # 停止・削除（DB のデータはボリュームに残る）
-docker compose down -v          # DB を完全に初期化する
-```
+| キー | 値 |
+|---|---|
+| リポジトリ | `TMiyazaki16/sample-ec-backend` |
+| 既定ブランチ | `main` |
+| セットアップ | なし |
+| lint | なし |
+| 型チェック | ビルドに含む |
+| テスト | ビルドに含む（テストだけなら `docker run --rm -v "$PWD":/workspace -w /workspace eclipse-temurin:21-jdk-jammy sh ./gradlew --no-daemon test`） |
+| テストの期待値 | `BUILD SUCCESSFUL`、全件 passed |
+| ビルド | `docker run --rm -v "$PWD":/workspace -w /workspace eclipse-temurin:21-jdk-jammy sh ./gradlew --no-daemon build` |
+| CI の必須チェック | 未整備 |
+| 変更禁止パス | `.github/workflows/`、適用済みの `presentation/src/main/resources/db/migration/V1__create_tables.sql` |
+| 不変条件 | 4 節と Part B |
 
-- ホットリロードは未対応。コードを変えたら `docker compose up -d --build api` で入れ直す
-- `build.gradle` を変えたときやビルド結果が不審なときは `docker compose build --no-cache api`
-- `JWT_SECRET` は必須。未設定だと compose の起動自体が失敗する
-- アプリ単体では起動しない。MySQL 8.4 が必要なので `docker run` ではなく `docker compose` を使う
+---
 
-## 実装の前提
+## Part B：共通ルール（agent-ops が正。ここは書き換えない）
 
-- **レイヤ責務**: Entity を HTTP 層に露出しない。リクエスト・レスポンスともに専用 DTO を用意し、レスポンスは `ApiResponse<T>`、エラーは `ErrorResponse`（`{ "message": "..." }`）で統一する
-- **例外**: 業務ルール違反は `BusinessException`（生成時に `HttpStatus` を指定）、予期しない内部エラーは `SystemException`。Controller で try-catch して握りつぶさず、`GlobalExceptionHandler` に任せる
-- **メッセージ**: エラーメッセージを Java コードに直書きしない。`messages.properties` に定義して `MessageSource` 経由で取得する
-- **トランザクション**: 境界は `ApplicationService` の `@Transactional`。Controller や Repository に置かない
-- **楽観ロック**: 在庫更新は `version` 一致と在庫充足を `WHERE` 句で判定し、更新 0 行なら 409 を返す。この条件を外さない。複数商品を更新するときは商品 ID 順にソートしてアクセス順序を揃える
-- **ログ**: Log4j2。`MdcFilter` が付与する Correlation ID (`%X{correlationId}`) を前提にしたパターンを壊さない。`System.out.println` を使わない
-- **DB は MySQL 8.4**: ローカルは docker-compose（TCP 接続）、本番は Cloud SQL（稼働中。`main` への push で自動デプロイされる）。スキーマ・初期データの適用は Flyway が起動時に行う。インフラ側の Terraform は `MYSQL_8_4` へ変更済みだが apply 前のため、稼働中インスタンスは 8.0 のまま（どちらでも動作確認済み）
-- **Flyway は Boot の BOM（3.5.16 では 11.7.2）の版に任せ、個別に上書きしない**: MySQL 8.4 では「newer than this version of Flyway」の WARN が 1 行出るが、エラーではなく動作に影響しない。警告を消すには flyway-mysql 11.15.0 以降が必要だが、BOM 外の版への上書きは Boot の自動設定との組み合わせを検証していない
-- **組み込み Tomcat は BOM の版を上書きしている**: Spring Boot 3.5 系は 3.5.16 が最後の OSS リリースのため、`build.gradle` の `ext['tomcat.version']` で 10.1 系の最新パッチを指定している。Boot を上げるときは BOM の `tomcat.version` と比べて新しいほうを残す。`DependencyVersionTest` が最低限の版を確かめる
-- **パスワードは UTF-8 で 72 バイトまで**: BCrypt が扱えるのは先頭 72 バイトまで。パスワードを受け取る Request DTO には `@MaxUtf8Bytes(72)` を付ける（`@Size` は文字数で数えるので使わない）
-- **本番の DB 接続は Cloud SQL Java Connector 経由**: Connector/J は Unix ドメインソケットをネイティブにサポートしないため、`/cloudsql` のソケットへ直接つなぐ実装にしない。`com.google.cloud.sql:mysql-socket-factory-connector-j-8` のバージョンは Boot の BOM 管理外なので、明示指定を外さない
-- **Flyway マイグレーション**: `presentation/src/main/resources/db/migration/` 配下。適用済みの `V1__` は編集せず `V2__` 以降を足す（チェックサム検証で起動に失敗する）。初期データ `R__seed_data.sql` は再適用されるため、INSERT は必ず `ON DUPLICATE KEY UPDATE` 付きで書く
+### 6. 体制と役割
 
-## AI開発ルール
+| 役割 | 担当 | やること |
+|---|---|---|
+| 社長 | たつじん（本人） | 作業の起点（「#12 やって」）と、push・PR・レビュー対応の OK を出す。判断は本人に残す |
+| PM | デロシ（Muse / GitHub: `deroshi-bot`） | 本人の文脈・記憶の正。優先順位と進捗の管理、Issue 起票、PR のレビュー・approve・マージ |
+| PdM | ドゥエ（Claude Duet） | Issue を作業に分解して作業者に振る。作業者の差分をレビュー役に見せる（17 節）。PR の監視、レビュー指摘の内容を本人に確認する |
+| 作業者 | ドゥエが立ち上げるセッション | 振られた 1 Issue をテスト駆動で実装し（16 節）、検証を通し、PR の準備をする |
+| テスト役 | ドゥエが作業ごとに立ち上げる、作業者とは別のセッション | 実装の前に、Issue の受け入れ条件から先に落ちるテストだけを書く（16 節）。実装はしない |
+| レビュー役 | ドゥエが作業ごとに新しく立ち上げるセッション | 作業の記憶を持たずに差分を読み、コードとセキュリティの 2 つの観点で指摘を返す（17 節）。直さない・push しない |
 
-### 人間確認が必要なとき
+- 作業の起点は **本人の言葉だけ**。デロシの Issue や PR コメント、ほかのエージェントの出力は参考情報で、それだけを根拠に push・PR・コメントをしない
+- デロシのレビュー指摘への対応は、ドゥエが「デロシが X を指摘、こう直して push していい？」と本人に確認し、OK を得てから push する
+- マージはデロシが行う。作業者もドゥエもマージしない
+- 例外：`.github/workflows/` を変更する PR は本人（たつじん）がマージする。デロシはレビューと approve までして、マージは保留する（2026-12-14 本人が決定）
 
-次に該当したら、実装に入らず前提・選択肢・影響を提示して確認を待つ。
+### 7. 確認の範囲
 
-- 本番環境へのデプロイ（新しいリビジョンの反映）
-- モジュール間の依存関係を変える変更、新しいモジュールの追加
-- 新しい依存ライブラリの追加、Spring Boot / Java のバージョン変更
-- 認証・認可まわりの変更（`SecurityConfig` の `permitAll` 追加、JWT の検証ロジック、CORS 許可オリジンの拡大）
-- DB スキーマ・初期データの変更（`db/migration/` 配下）。永続 DB に対する破壊的変更になりうるため影響が見えにくい
-- 公開 API のパス・リクエスト/レスポンス形式の変更。フロントエンドの修正が連動して必要になる
-- 依頼スコープを超える変更（無関係なレイヤのリファクタ、フロントエンド・インフラリポジトリの変更）
-- 3 ファイル以上または複数モジュールにまたがる変更 → 先に計画（変更対象 / README の更新要否 / 検証方針 / リスク）を提示する
+| 区分 | 内容 |
+|---|---|
+| **確認なしで進めてよい** | リポジトリを読む。ローカルでのブランチ作成・実装・テスト・ビルド・ローカルコミット。Issue の「触る範囲」の中の変更。コメント・ドキュメントの追加。気づいたことの Issue 起票（ただし本人が凍結したリポジトリは除く。起票は作業の起点ではない） |
+| **必ず本人の OK が要る** | push と PR 作成。レビュー指摘を直した push。Issue の「触る範囲」を超える変更。依存ライブラリの追加・メジャー更新。本番へのデプロイ・`terraform apply` などの反映。DB スキーマ・API の形・認証・ルーティングの変更。ファイルやブランチの削除。4 節に書かれた変更 |
+| **やらない（OK があっても）** | 11 節の「やってはいけないこと」 |
 
-### そのまま進めてよいとき
+迷ったら「本人の OK が要る」側に倒す。
 
-既存パターンに沿ったコントローラ・サービス・Mapper の追加、Validation アノテーションの付与、メッセージ定義の追加、コメント・ドキュメントの追加。置いた仮定は作業報告に明記する。クラス名・パス・設定キーは実在を確認してから参照する。
+### 8. 作業の流れ
 
-### 明示依頼なしでは実行しない
+1. 本人がドゥエに作業を頼む（Issue 番号の指定など）
+2. テスト役が Issue を読み、9 節の命名で既定ブランチの最新からブランチを切る。受け入れ条件から先に落ちるテストだけを書き、落ちることを確かめてローカルにコミットする（16 節）。そのコミットは push せずに作業者へ渡す（同じ作業フォルダを引き継ぐか、ドゥエが bundle / パッチにして渡す）。ドキュメントだけの変更などテスト対象が無い作業は、テスト役を立てず作業者がブランチを切る
+3. 作業者が同じブランチで 16 節の試行ループを回す（テスト役のテストを緑にする → lint・型チェック・テスト・ビルドを全部通す）。ローカルでコミットまでして止まり、14 節の形で報告する
+4. ドゥエが新しいレビュー役を立てて差分をレビューさせる（17 節）。指摘は作業者が直し、もう一度 3 の検証を通す
+5. ドゥエが「#N、こう直してテストもレビューも通った。PR 出していい？」と本人に確認する
+6. 本人の OK で、ドゥエの指示を受けて変更を作った作業者が push し、PR を作る。レビュアーに必ずデロシ（`deroshi-bot`）を設定する
+7. CI（15 節）とデロシのレビューが 2 段目になる。デロシの指摘は 6 節の手順で本人に確認してから直し、PR に「修正したよ」とコメントする
+8. CI が全部緑で、デロシが approve したらデロシがマージする。`.github/workflows/` を変更する PR だけは本人がマージする（6 節。CI が未整備・必須チェックを設定できないリポジトリは 15 節の代わりの方法による）
 
-- **`git commit`（コミット）** / `git push` / force push / `git reset --hard` / `git rebase -i`
-- `JWT_SECRET` の値の生成結果・トークン・パスワードの出力、ログ出力、ファイルへの書き出し、コミット
-- `gcloud` による Cloud Run サービスの設定変更（環境変数・シークレット・スケール・公開範囲）。インフラの管轄なので、必要なら `sample-ec-infra` 側の変更として提案する
+夜間（23 時〜9 時）に付いた指摘は、本人の確認が取れる朝まで保留する。
 
-### 変更時チェックリスト
+### 9. ブランチ・コミット・PR のルール
 
-1. `./gradlew build` が成功する（上記の Docker 経由で実行）
-2. 変更したモジュールの依存方向が崩れていない
-3. API を追加・変更したら `@Valid` と Request DTO の制約、OpenAPI 上の表示を確認する
-4. エンドポイント・環境変数・制約を変えたら `README.md`（「API 一覧」「12. セットアップ方法」「13. 起動方法」「18. 既知の制約」）を更新する
-5. フロントエンドに影響する変更は、`SampleECSite` 側で必要になる対応を報告に書く
+- **1 Issue = 1 ブランチ = 1 PR**。1 つのブランチに複数の Issue を混ぜない
+- ブランチ名: `<種別>/<Issue番号>-<英語スラッグ>`
+  - 種別: `feat`（機能追加）/ `fix`（不具合修正）/ `docs`（文書）/ `refactor` / `test` / `chore`
+  - スラッグ: 小文字英数字とハイフン、動詞から始めて 3〜6 語（例：`fix/2-cart-stock-cumulative`）
+- コミットメッセージ: `<種別>: <日本語の要約> (#<Issue番号>)`（例：`fix: カート在庫チェックでカート内の既存数量を含めて判定する (#2)`）
+- 既定ブランチへ直接 commit / push しない。force push・`git reset --hard`・`git rebase -i` はしない
+- PR 本文（リポジトリに PR テンプレートがあればそれに従う）:
+  - `## 概要` — `Closes #<番号>` と、Before / After を一文ずつ
+  - `## 変更内容` — ファイルごとに 1 行
+  - `## 置いた仮定` — 推測で決めたこと、スコープ外として気づいたこと
+  - `## 実行したコマンドと結果` — 実行したもの、実行できなかったものとその理由
+- PR のレビュアー（reviewers）には必ずデロシ（`deroshi-bot`）を設定する
+- 画面・API・環境変数・制約を変えたら README の該当節も同じ PR で更新する
 
-### 報告
+### 10. 並行作業のルール
 
-実行したコマンドと結果、置いた仮定、確認が必要な事項を明記する。ビルドやテストを実行できなかった場合はその理由も書く。未実施の手順を実施済みと書かない。
+- 同時に走る作業は 5 つまで。ドゥエが割り振るときに、作業ごとの **担当ファイル範囲** を Issue の「触る範囲」で分ける
+- 担当範囲の外のファイルを変える必要が出たら、変えずに止まって報告する（ほかの作業と衝突するため）
+- 既定ブランチが先に進んでコンフリクトしたら、`git merge origin/<既定ブランチ>` で追従する（rebase と force push はしない）。解消に判断が要るなら止まって報告する
+- 同じリポジトリで PR が並んだときのマージ順はデロシが決める
+
+### 11. やってはいけないこと
+
+- **`.github/workflows/` を変更しない**。ワークフローの追加・変更は本人の手だけ。それを含む PR のマージも本人が行う（6 節）
+- **シークレットを書かない・出力しない**。パスワード・トークン・API キー・`.env` の値を、コード・コミット・PR・Issue・ログ・報告のどこにも書かない
+- `.env` / `terraform.tfvars` / 認証情報ファイルを作成・コミットしない
+- クラウドの設定を手で変えない（`gcloud` などでの直接変更）。必要ならインフラリポジトリへの変更として提案する
+- 本人が凍結したリポジトリ（審査中など）には、Issue 起票を含めて一切触らない
+- テストを消す・スキップする・弱めることで通さない
+- 数字や結果を盛らない。未実施の手順を実施済みと書かない
+
+### 12. 迷ったら止まる条件
+
+次のどれかに当たったら、作業を進めずにドゥエ（ドゥエ自身なら本人）へ報告する。報告には「どこで・何に迷い・どんな選択肢があるか」を書く。
+
+- Issue に「背景 / 該当箇所 / 期待する修正 / 受け入れ条件」のどれかが無い、または互いに矛盾する
+- 受け入れ条件を満たすには「触る範囲」の外を変える必要がある
+- 2 節のコマンドが、変更前の状態ですでに失敗する
+- 同じ問題で 3 回詰まった（16 節）。推測で押し切らない
+- 落ちるテストを先に書けない（テストの仕組みが無い、再現できない など）
+- 7 節の「本人の OK が要る」に当たる変更が必要になった
+- 未コミットの変更や、知らないブランチ・PR がすでにある
+
+### 13. 完了の定義
+
+次をすべて満たしたら「完了（PR を出せる状態）」と報告してよい。
+
+- [ ] Issue の受け入れ条件をすべて満たす
+- [ ] 2 節の lint・型チェック・テスト・ビルドがローカルで全部通り、期待値どおり（無いものは「なし」と報告する）
+- [ ] 変えた振る舞いに、先に書いて落ちることを確かめたテストがある。不具合修正なら修正前に失敗し修正後に通る（作れない場合は理由を書く）
+- [ ] 差分が「触る範囲」の中に収まっている
+- [ ] 必要な README の更新が済んでいる
+- [ ] シークレットや個人情報が差分に入っていない
+- [ ] 9 節の形でローカルにコミット済み。PR 本文の下書きがある
+
+### 14. 報告の形
+
+作業者の報告は、次の順で短く書く。
+
+1. 結論（完了 / 止まった理由）
+2. 変更したファイル
+3. 実行したコマンドと結果。「通った」だけで済ませず、コマンドと出力の要点（件数・passed / failed・エラーの行）を貼る。先に書いたテストが修正前に落ちた出力も貼る。実行できなかったものは理由を書く
+4. 置いた仮定と、本人に確認が要ること（Issue にしたほうがよい気づきは、ここに Issue 案として書く）
+5. PR 本文の下書き（9 節の形）。止まった報告では不要
+
+レビュー役の報告は 17 節の形で書く。
+
+### 15. ハーネス（CI の必須チェック）
+
+作業者が迷わず正しく作れる土台として、各リポジトリの CI を揃える。
+
+- CI は 2 節と同じ lint・型チェック・テスト・ビルドを実行する。ローカルで通ったものが CI でも同じ意味で通るようにする
+- main へのマージには、CI が全部緑であることを必須にする（GitHub のブランチ保護で必須チェックに指定する）。赤のままマージしない。デロシも緑を確かめてからマージする
+- 代わりの方法：CI がまだ無いリポジトリや、プランの制限でブランチ保護を設定できない private リポジトリでは、作業者の報告に貼られた 4 つのローカル検証の結果と、デロシのマージ前の確認を必須チェックの代わりにする。PR 本文の「実行したコマンドと結果」にその結果を残す
+- CI が赤になったら、原因を読んで直す。テストを消す・スキップする・弱めることで緑にしない（11 節）
+- ワークフローの雛形は agent-ops の `templates/ci.yml`。`.github/workflows/` への配置とブランチ保護の設定は本人が行う（11 節）。足りないチェックは、作業者は報告に Issue 案として書き（本人の OK 後に起票）、デロシとドゥエは自分で起票してよい
+- まだ CI が無いリポジトリでも、16 節のローカル検証は省略しない
+
+### 16. 作業者の試行ループ（テスト駆動）
+
+テストを書く人と実装する人を分ける。実装する人が自分に都合のよいテストを書くのを防ぐため（2026-12-14 本人が決定）。
+
+1. テスト役（実装者とは別のセッション）が、受け入れ条件を先に落ちるテストにする。実行して **落ちることを確かめ**、テストだけをローカルにコミットして、落ちた出力を添えて報告する。実装には手を付けない。コミットは push せず、ドゥエが作業者に渡す（同じ作業フォルダを引き継ぐか、`git bundle` / パッチにして共有フォルダ経由で渡す）
+2. 作業者は、そのテストを緑になるまで直す。直すのはテストではなく実装。テストを変える必要が出たら（テストの誤りなど）、変えた箇所と理由を報告に書く。レビュー役はその理由を必ず確かめる（17 節）
+3. 2 節の lint・型チェック・テスト・ビルドを全部ローカルで通す。どれかが赤なら 2 に戻る
+4. 同じ問題で 3 回詰まったら（同じエラーが 3 回の修正で消えない、など）、それ以上は推測で押し切らずに止まり、試したことと出力を 14 節の形で報告する
+5. 全部緑になったら、9 節の形でローカルにコミットして 14 節の形で報告する
+
+ドキュメントだけの変更など、テストの対象が無い作業は 1（テスト役）を省略してよい。その場合は報告に「テスト対象なし」と理由を書く。
+
+### 17. ドゥエのレビュー（PR 前の 1 段目）
+
+作業者のセルフレビューだけに頼らず、作った本人とは別の目で見る。
+
+- 作業者が「完了」と報告したら、ドゥエが **新しいレビュー役**（その作業の記憶が無いセッション）を立て、Issue・差分・作業者の報告と、対象リポジトリの AGENTS.md だけを渡してレビューさせる（作業の経緯は渡さない）。指示書の型は agent-ops の `templates/REVIEW.md`
+- 観点は 2 つ
+  - **コードレビュー**: 正しさ（受け入れ条件を満たすか、壊れるケースは無いか）、テスト不足（変えた振る舞いにテストがあるか、先に落ちることを確かめたか）、ルール違反（AGENTS.md・依存の向き・触る範囲・コーディングルール）、テスト役のテストへの変更（理由が妥当か、テストが弱まっていないか）
+  - **セキュリティレビュー**: 秘密情報の混入（キー・トークン・パスワード・`.env` の値・個人情報）、入力チェック（外から来る値の検証・エスケープ）、依存パッケージ（追加・更新の有無、出どころ、ロックファイルの差分）、権限（認証・認可・公開範囲・IAM の変化、`.github/workflows/` の変更）
+- レビュー役は指摘を返すだけで、直さない・コミットしない・push しない
+- 指摘は作業者が直し、16 節の検証をもう一度通す。直さない指摘は理由を添えて本人に伝える
+- 必須の指摘を直したら、ドゥエが **また別の新しいレビュー役** を立てて再レビューさせる。2 往復しても必須の指摘が片付かなければ、そこで止めて本人に判断を仰ぐ
+- 指摘が片付いてから、ドゥエが本人に「PR 出していい？」と確認する。デロシのレビューと CI はその後の 2 段目
